@@ -3485,7 +3485,7 @@ async function apiLogout(){stopSync();try{if(apiReady())await apiFetch("/api/v1/
    aucun secret n'est dans l'application. Android natif : pont
    window.KomondatiAndroid (Custom Tabs / SDK) s'il est présent, sinon
    Google Identity Services sur le web. */
-let authMode="login",otpState=null,providersCache=null;
+let authMode="login",otpState=null,providersCache=null,authRecovery="",authForgotMode=false;
 async function loadProviders(){if(providersCache||!API_BASE_URL())return providersCache;
  try{providersCache=await apiFetch("/api/v1/auth/providers")}catch(e){}
  return providersCache}
@@ -3507,13 +3507,15 @@ function findLocal(id){const n=normId(id);return (S.localAccounts||[]).find(a=>n
 async function localRegister(name,phone,email,pass){
  if(findLocal(phone)||(email&&findLocal(email)))throw new Error("Un compte local existe déjà avec ce téléphone/Gmail. Connecte-toi.");
  const salt=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,"0")).join("");
- const acc={id:"local-"+Date.now(),name,phone,email:email||"",salt,hash:await hashPass(salt,pass),createdAt:new Date().toISOString()};
- S.localAccounts.push(acc);S.profile={name,id:phone||email,local:true};save();render();
- toast("Bienvenue "+name+" — compte local créé sur cet appareil.")}
+ const code=recoveryCode(),rsalt=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,"0")).join("");
+ const acc={id:"local-"+Date.now(),name,phone,email:email||"",salt,hash:await hashPass(salt,pass),
+  rsalt,rhash:await hashPass(rsalt,code),createdAt:new Date().toISOString()};
+ S.localAccounts.push(acc);S.profile={name,id:phone||email,local:true};save();
+ return code}
 async function localLogin(id,pass){const a=findLocal(id);
  if(!a)throw new Error("Aucun compte local avec ce téléphone/Gmail. Crée un compte d'abord.");
  if(await hashPass(a.salt,pass)!==a.hash)throw new Error("Mot de passe incorrect.");
- S.profile={name:a.name,id:a.phone,local:true};save();render();
+ S.profile={name:a.name,id:a.phone||a.email,local:true};save();render();
  toast("Bienvenue "+a.name+" — compte local connecté.")}
 function needServer(){if(API_BASE_URL())return false;
  authMsg("Google nécessite le serveur KOMONDATI (pas encore activé). Utilise le compte classique local ci-dessous.");return true}
@@ -3532,7 +3534,11 @@ window.authRegister=async()=>{
  if(pass.length<10)return authMsg("Mot de passe : 10 caractères minimum.");
  if(pass!==pass2)return authMsg("Les deux mots de passe ne correspondent pas.");
  const name=email.split("@")[0];
- if(!API_BASE_URL()){try{await localRegister(name,"",email,pass)}catch(e){authMsg(e.message)}return}
+ if(!API_BASE_URL()){
+  try{const code=await localRegister(name,"",email,pass);authRecovery=code;render();
+   toast("Compte créé sur cet appareil.")}
+  catch(e){authMsg(e.message)}
+  return}
  authMsg("Création du compte…");
  try{const d=await apiFetch("/api/v1/auth/register",{method:"POST",body:JSON.stringify(
    {name,email,password:pass,passwordConfirm:pass2,role:"LIVREUR"})});
@@ -3551,7 +3557,20 @@ window.authResendOtp=async()=>{if(!otpState)return;
    body:JSON.stringify({phone:otpState.phone,purpose:"REGISTER"})});
   toast("Nouveau code SMS envoyé.")}
  catch(e){authMsg("Envoi impossible : "+e.message)}};
-window.authForgot=async()=>{if(!API_BASE_URL())return authMsg("Compte local : la récupération par SMS nécessite le serveur KOMONDATI (pas encore activé).");
+window.authRecover=async()=>{const v=id=>{const e=document.getElementById(id);return e?e.value.trim():""};
+ const email=v("af-id"),code=v("af-code").toUpperCase(),
+  pass=document.getElementById("af-pass").value,pass2=document.getElementById("af-pass2").value;
+ if(!email||!code)return authMsg("Email + code de récupération obligatoires.");
+ if(pass.length<10)return authMsg("Nouveau mot de passe : 10 caractères minimum.");
+ if(pass!==pass2)return authMsg("Les deux mots de passe ne correspondent pas.");
+ const a=findLocal(email);
+ if(!a)return authMsg("Aucun compte avec cet email sur cet appareil.");
+ if(!a.rhash)return authMsg("Ce compte a été créé avant les codes de récupération : impossible de le récupérer, crée un nouveau compte.");
+ if(await hashPass(a.rsalt,code)!==a.rhash)return authMsg("Code de récupération incorrect.");
+ a.salt=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,"0")).join("");
+ a.hash=await hashPass(a.salt,pass);save();authForgotMode=false;render();
+ toast("Mot de passe changé — connecte-toi.")};
+window.authForgot=async()=>{if(!API_BASE_URL()){authForgotMode=true;authMsg("");render();return}
  const phone=(document.getElementById("a-id")||{}).value||"";
  if(!phone.trim())return authMsg("Saisis ton numéro de téléphone, puis « Mot de passe oublié ».");
  try{await apiFetch("/api/v1/auth/password/forgot",{method:"POST",
@@ -3620,7 +3639,23 @@ window.authVerifyPhone=async()=>{const code=document.getElementById("a-otp").val
   setApiSession(apiToken,d.user,apiCompany);otpState=null;render();
   toast("Numéro vérifié.")}
  catch(e){authMsg("Code refusé : "+e.message)}};
-function authBlock(){if(otpState){const reset=otpState.purpose==="RESET_PASSWORD",
+function recoveryCard(){return `<div class="card" style="border:2px solid var(--acc);margin-bottom:16px">
+ <h2 class="sectitle">${icon("shield")}${t("created")}</h2>
+ <p class="mut" style="margin:0 0 10px">${t("recNote")}</p>
+ <div class="codebox">${esc(authRecovery)}</div>
+ <button class="acc" style="width:100%" onclick="copyText('${esc(authRecovery)}','Code copié');authRecovery='';render()">${icon("copy")}${t("noted")}</button></div>`}
+function authBlock(){
+ if(authRecovery)return recoveryCard();
+ if(authForgotMode)return `<p style="margin-top:0"><b class="big">${t("recoverTitle")}</b></p>
+  <p class="mut">${t("recoverHint")}</p>
+  <label>${t("emailOnly")}</label><input id="af-id" type="email" autocomplete="username" placeholder="nom@gmail.com">
+  <label>${t("recCode")}</label><input id="af-code" placeholder="KMD-RCV-XXXX-XXXX-XXXX" autocomplete="off">
+  <label>${t("newPass")}</label><input id="af-pass" type="password" autocomplete="new-password">
+  <label>${t("confirmPass")}</label><input id="af-pass2" type="password" autocomplete="new-password">
+  <button class="acc" style="width:100%" onclick="authRecover()">${icon("check")}${t("newPass")}</button>
+  <button style="width:100%;margin-top:10px" onclick="authForgotMode=false;render()">← ${t("login")}</button>
+  <div id="auth-msg" class="mut" style="margin-top:12px"></div>`;
+ if(otpState){const reset=otpState.purpose==="RESET_PASSWORD",
   verify=otpState.purpose==="VERIFY_PHONE";
   return `<p style="margin-top:0"><b class="big">${verify?"Vérifier ton numéro":reset?"Nouveau mot de passe":"Code SMS"}</b></p>
   <p class="mut">Code à 6 chiffres envoyé par SMS au <b>${esc(otpState.phone)}</b> (valable 10 minutes).</p>
@@ -5162,6 +5197,7 @@ window.gps=()=>{const m=document.getElementById("gpsmsg");m.textContent="...";
 function renderSet(){const cities=Object.keys(CITIES).sort();
  document.getElementById("v-set").innerHTML=`
  <h1 class="pagetitle"><span class="titleicon">${icon("gear")}</span>${t("set")}</h1>
+ ${authRecovery?recoveryCard():""}
  <div class="setsec" id="set-account">${t("account")}</div>
  <div class="card">${isLinked()?`<p style="margin-top:0"><b class="big">${esc(apiUser&&(apiUser.name||apiUser.email)||(S.profile&&S.profile.name)||"Compte")}</b>${apiUser&&apiUser.email?`<br><span class="mut">${esc(apiUser.email)}</span>`:""}</p>${linkedBlock()}
  <button style="margin-top:12px" onclick="bizLogout()">${t("logout")}</button>`
