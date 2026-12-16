@@ -3431,6 +3431,9 @@ async function apiFetch(path,opts){const base=API_BASE_URL();if(!base)throw new 
   return txt?JSON.parse(txt):{}}
  catch(e){clearTimeout(timer);throw e}}
 const apiReady=()=>!!(API_BASE_URL()&&apiToken);
+/* Vrai seulement si une adresse de serveur a été configurée : sur GitHub Pages
+   l'origine de la page n'est pas un serveur d'API. */
+const HAS_SERVER=()=>!!String(window.KOMONDATI_API_BASE_URL||S.apiBase||"").replace(/\/+$/,"");
 /* ===== White Label multi-tenant : identité par entreprise =====
    Résolution : ?tenant=slug, sous-domaine (atlas.komondati.ma), sinon
    branding de l'entreprise connectée. Sans tenant : KOMONDATI par défaut.
@@ -3451,12 +3454,12 @@ function applyBranding(b,slug){
  if(tenantSlug){const m=document.querySelector('link[rel="manifest"]');
   if(m)m.href=(API_BASE_URL()||"")+"/api/v1/tenants/"+tenantSlug+"/manifest.webmanifest"}}
 async function loadTenantBranding(){
- if(!API_BASE_URL())return;
+ if(!HAS_SERVER())return;
  const q=new URLSearchParams(location.search).get("tenant");
  const host=location.hostname.split(".");
  const sub=host.length>=3&&!["www","app","api"].includes(host[0])?host[0]:null;
  const slug=q||sub;
- if(slug&&API_BASE_URL()){try{const d=await apiFetch("/api/v1/tenants/"+encodeURIComponent(slug));
+ if(slug&&HAS_SERVER()){try{const d=await apiFetch("/api/v1/tenants/"+encodeURIComponent(slug));
    applyBranding(d.tenant.branding,d.tenant.slug);return}catch(e){}}
  if(apiCompany&&apiCompany.branding)applyBranding(apiCompany.branding,apiCompany.slug)}
 /* Liaison entreprise/livreur : chaque livreur a SON code d'invitation
@@ -3522,7 +3525,7 @@ function needServer(){if(API_BASE_URL())return false;
 window.authClassicLogin=async()=>{
  const id=document.getElementById("a-id").value.trim(),pass=document.getElementById("a-pass").value;
  if(!id||!pass)return authMsg("Téléphone (ou Gmail) + mot de passe.");
- if(!API_BASE_URL()){try{await localLogin(id,pass)}catch(e){authMsg(e.message)}return}
+ if(!HAS_SERVER()){try{await localLogin(id,pass)}catch(e){authMsg(e.message)}return}
  authMsg("Connexion…");
  try{authDone(await apiLogin(id,pass))}
  catch(e){authMsg("Connexion refusée : "+e.message)}};
@@ -3534,7 +3537,7 @@ window.authRegister=async()=>{
  if(pass.length<10)return authMsg("Mot de passe : 10 caractères minimum.");
  if(pass!==pass2)return authMsg("Les deux mots de passe ne correspondent pas.");
  const name=email.split("@")[0];
- if(!API_BASE_URL()){
+ if(!HAS_SERVER()){
   try{const code=await localRegister(name,"",email,pass);authRecovery=code;render();
    toast("Compte créé sur cet appareil.")}
   catch(e){authMsg(e.message)}
@@ -3570,7 +3573,7 @@ window.authRecover=async()=>{const v=id=>{const e=document.getElementById(id);re
  a.salt=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,"0")).join("");
  a.hash=await hashPass(a.salt,pass);save();authForgotMode=false;render();
  toast("Mot de passe changé — connecte-toi.")};
-window.authForgot=async()=>{if(!API_BASE_URL()){authForgotMode=true;authMsg("");render();return}
+window.authForgot=async()=>{if(!HAS_SERVER()){authForgotMode=true;authMsg("");render();return}
  const phone=(document.getElementById("a-id")||{}).value||"";
  if(!phone.trim())return authMsg("Saisis ton numéro de téléphone, puis « Mot de passe oublié ».");
  try{await apiFetch("/api/v1/auth/password/forgot",{method:"POST",
@@ -3675,12 +3678,12 @@ function authBlock(){
   <label>${t("password")}</label><input id="a-pass" type="password" autocomplete="new-password">
   <label>${t("confirmPass")}</label><input id="a-pass2" type="password" autocomplete="new-password">
   <button class="acc" style="width:100%" onclick="authRegister()">${t("create")}</button>
-  <p class="mut" style="margin:10px 0 0">${API_BASE_URL()?"Un code SMS vérifiera ton numéro.":"Compte enregistré sur cet appareil, sans serveur. Tes données restent ici."}</p>`
+  <p class="mut" style="margin:10px 0 0">${HAS_SERVER()?"Un code SMS vérifiera ton numéro.":"Compte enregistré sur cet appareil, sans serveur. Tes données restent ici."}</p>`
   :`<label>Email ou téléphone</label><input id="a-id" autocomplete="username" placeholder="nom@gmail.com">
   <label>${t("password")}</label><input id="a-pass" type="password" autocomplete="current-password">
   <button class="acc" style="width:100%" onclick="authClassicLogin()">${t("login")}</button>
   <button style="width:100%;margin-top:10px" onclick="authForgot()">${t("forgot")}</button>`}
-  <div id="auth-msg" class="mut" style="margin-top:12px">${esc(API_BASE_URL()?"":"Mode local : crée ton compte directement, sans adresse de serveur.")}</div>`}
+  <div id="auth-msg" class="mut" style="margin-top:12px">${esc(HAS_SERVER()?"":"Mode local : crée ton compte directement, sans adresse de serveur.")}</div>`}
 function profileBlock(){if(!apiToken||!apiUser)return"";
  const prov=(apiUser.providers||[]);
  return `<div class="setsec" id="set-profile">Mon profil</div><div class="card">
@@ -4995,8 +4998,8 @@ function renderBusiness(){const el=document.getElementById("v-business");
   <label>${t("password")}</label><input id="b-pass" type="password" autocomplete="current-password">
   <button class="acc" style="width:100%" onclick="bizLogin()">${t("login")}</button>
   <button style="width:100%;margin-top:10px" onclick="bizMode='forgot';render()">${t("forgot")}</button>`}
-  <div id="b-msg" class="mut" style="margin-top:12px">${esc(apiStatus||(API_BASE_URL()?"":"Compte enregistré sur cet appareil — aucun serveur."))}</div>
-  ${API_BASE_URL()?"":`<button style="width:100%;margin-top:12px" onclick="bizLocal=true;render()">${t("localPreview")}</button>`}</div>`;return}
+  <div id="b-msg" class="mut" style="margin-top:12px">${esc(apiStatus||(HAS_SERVER()?"":"Compte enregistré sur cet appareil — aucun serveur."))}</div>
+  ${HAS_SERVER()?"":`<button style="width:100%;margin-top:12px" onclick="bizLocal=true;render()">${t("localPreview")}</button>`}</div>`;return}
  const who=apiUser?(apiUser.name||apiUser.email||"Business"):(S.profile?S.profile.name:"Livreur (local)");
  const role=apiUser&&apiUser.role?` · ${esc(apiUser.role)}`:"";
  if(apiToken&&!isAdminUser()){const os=S.orders.filter(o=>o.date===today());
@@ -5099,7 +5102,7 @@ window.bizLogin=async()=>{const id=document.getElementById("b-id").value.trim(),
  pass=document.getElementById("b-pass").value,msg=document.getElementById("b-msg");
  const set=m=>{if(msg)msg.textContent=m};
  if(!id||!pass)return set("Email + mot de passe.");
- if(!API_BASE_URL()){
+ if(!HAS_SERVER()){
   const a=findBiz(id);
   if(!a)return set("Aucun compte entreprise avec cet email sur cet appareil. Crée un compte.");
   if(await hashPass(a.salt,pass)!==a.hash)return set("Mot de passe incorrect.");
@@ -5114,7 +5117,7 @@ window.bizSignup=async()=>{const val=id=>{const e=document.getElementById(id);re
  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(id))return set("Adresse email valide obligatoire.");
  if(pass.length<10)return set("Mot de passe : 10 caractères minimum.");
  if(pass!==pass2)return set("Les deux mots de passe ne correspondent pas.");
- if(!API_BASE_URL()){
+ if(!HAS_SERVER()){
   if(findBiz(id))return set("Un compte existe déjà avec cet email sur cet appareil. Connecte-toi.");
   try{const code=await bizSignupLocal(id,pass);bizRecovery=code;bizMode="login";render();
    toast("Compte entreprise créé sur cet appareil.")}
